@@ -7,4 +7,4 @@ export const firebaseConfig = {
   appId: "1:1028069548797:web:68961f6e29e51e7114d494"
 };
 export const ownerUid = "cqTeW88ad7PSuM2F1QYYBYbO4fU2";
-export const wakeShortcut = "เปิดคอม";
+export const wakeShortcut = "OpenPc";
