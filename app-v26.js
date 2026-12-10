@@ -1,0 +1,52 @@
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
+import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
+import { getDatabase, ref, onValue, query, orderByChild, limitToLast, set, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-database.js';
+import {firebaseConfig,ownerUid} from './config.js';
+const $=id=>document.getElementById(id); let m={},events=[],command=null,sending=false,connected=false,ready=false,allowed=false,offset=0,previous=null,audio=null,sound=false,toastTimer,unsubs=[];
+const fields=[['cpu','CPU · LOAD','%'],['gpu','GPU · LOAD','%'],['ram','RAM · MEMORY','%'],['diskActive','SYSTEM DRIVE · ACTIVE','%'],['disk','SYSTEM DRIVE · SPACE','%'],['temp','CPU · PACKAGE TEMP','°C'],['gpuTemp','GPU · CORE TEMP','°C'],['storageTemp','STORAGE · MAX TEMP','°C']];
+for(const [k,label,unit] of fields){const el=document.createElement('div');el.className='panel metric';el.innerHTML=`<small>${label}</small><div class="value" id="m-${k}">—</div><small id="n-${k}">รอข้อมูล</small><div class="bar"><i id="b-${k}"></i></div>`;$('metrics').append(el)}
+const fmt=t=>Number.isFinite(t)?new Date(t).toLocaleString('th-TH',{dateStyle:'short',timeStyle:'medium'}):'—';
+function clock(k,t){$(k).textContent=Number.isFinite(t)?new Date(t).toLocaleTimeString('th-TH',{hour:'2-digit',minute:'2-digit'}):'—';$(k+'Date').textContent=Number.isFinite(t)?new Date(t).toLocaleDateString('th-TH',{dateStyle:'medium'}):'ยังไม่มีข้อมูล'}
+function duration(s){s=Math.max(0,Math.floor(s));return `${Math.floor(s/86400)?Math.floor(s/86400)+' วัน ':''}${Math.floor(s%86400/3600)} ชม. ${Math.floor(s%3600/60)} นาที`}
+function toast(s){$('toast').textContent=s;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,4000)}
+function beep(){if(!sound||!audio)return;try{const o=audio.createOscillator(),g=audio.createGain();o.frequency.value=660;g.gain.setValueAtTime(.08,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+.25);o.connect(g).connect(audio.destination);o.start();o.stop(audio.currentTime+.3)}catch{}}
+const labels={boot:'เปิด Windows',shutdown:'เริ่มปิด Windows',unexpected:'พบการปิดผิดปกติ (ตรวจพบตอนบูต)',online:'Agent กลับมาออนไลน์',command:'Agent รับคำสั่ง'};
+function renderEvents(){const f=$('filter').value;const e=events.filter(x=>f==='all'||(f==='power'&&['boot','shutdown','unexpected'].includes(x.kind))||(f==='connection'&&x.kind==='online')||(f==='command'&&x.kind==='command'));$('events').replaceChildren();if(!e.length){$('events').textContent='ยังไม่มีประวัติ';return}for(const x of e){const r=document.createElement('div');r.className='event';r.dataset.kind=x.kind;const b=document.createElement('div'),s=document.createElement('strong'),dot=document.createElement('span'),detail=document.createElement('small'),time=document.createElement('time');dot.className='dot';s.append(dot,document.createTextNode(labels[x.kind]||x.kind));b.append(s);if(x.detail){detail.textContent=x.detail;b.append(detail)}time.textContent=fmt(x.at);r.append(b,time);$('events').append(r)}}
+const now=()=>Date.now()+offset;
+const age=()=>Number.isFinite(m.heartbeat)?Math.max(0,now()-m.heartbeat):Infinity;
+const modern=()=>['2.1','2.6'].includes(m.agentVersion);
+const threshold=()=>modern()?20000:45000;
+function online(){return allowed&&navigator.onLine&&connected&&ready&&Number.isFinite(m.heartbeat)&&age()<=threshold()}
+function pending(){return command?.status==='pending'&&Number.isFinite(command.issuedAt)&&now()-command.issuedAt<60000}
+function phase(){if(!navigator.onLine||!connected||!ready)return 'unknown';if(!Number.isFinite(m.heartbeat))return 'empty';if(!online())return 'offline';if(m.phase==='shutting_down'||m.phase==='restarting')return m.phase;if((!modern()||m.heartbeat<=command?.issuedAt+5000)&&command?.status==='accepted'&&command.issuedAt>=m.boot&&now()-command.issuedAt<30000)return command.action==='shutdown'?'shutting_down':'restarting';return 'online'}
+const stateLabels={online:'ONLINE',offline:'OFFLINE',unknown:'UNKNOWN',empty:'NO DATA',shutting_down:'SHUTTING DOWN',restarting:'RESTARTING'};
+function render(){
+ if(!allowed)return;
+ const state=phase(),live=state==='online',reachable=online(),sec=Math.floor(age()/1000);
+ $('pcName').textContent=m.hostname||'MY COMPUTER';$('status').className='pill '+state;$('status').textContent=stateLabels[state];$('deviceHero').dataset.state=state;
+ $('cloud').textContent=connected?'Firebase connected':'Firebase disconnected';$('cloud').dataset.connected=String(connected);
+ $('lastSeen').textContent=Number.isFinite(m.heartbeat)?'อัปเดตล่าสุด '+fmt(m.heartbeat):'กำลังรอข้อมูลจาก Agent';$('seenTime').textContent=fmt(m.heartbeat);
+ $('age').textContent=Number.isFinite(sec)?(sec<60?sec+' วินาที':duration(sec)):'—';
+ $('agentVersion').textContent='AGENT '+(m.agentVersion||'2.0 / ยังไม่พบเวอร์ชัน');
+ $('message').textContent=!navigator.onLine||!connected?'ติดต่อ Firebase ไม่ได้ — ไม่ทราบสถานะจริง':!ready?'กำลังเชื่อมต่อข้อมูล':state==='empty'?'ยังไม่ได้รับข้อมูลจาก Windows Agent':state==='shutting_down'?'Windows Agent รับคำสั่งปิดแล้ว — รอยืนยันการขาดการเชื่อมต่อ':state==='restarting'?'Windows Agent รับคำสั่งรีสตาร์ตแล้ว':state==='offline'?'ขาดการเชื่อมต่อ อาจปิดเครื่อง พักเครื่อง หรือเน็ตหลุด':pending()?'กำลังรอ Agent รับคำสั่ง…':!modern()?'Agent รุ่นเดิม: อัปเดต Agent เป็น V2.6':'';
+ $('message').hidden=!$('message').textContent;
+ document.querySelectorAll('[data-action]').forEach(b=>b.disabled=b.dataset.action!=='wake'&&(!live||pending()||sending));
+ clock('boot',events.find(x=>x.kind==='boot')?.at??m.boot);clock('off',events.find(x=>x.kind==='shutdown')?.at??m.lastShutdown);
+ $('requested').textContent=fmt(command?.action==='shutdown'?command.issuedAt:events.find(x=>x.kind==='command'&&String(x.detail).startsWith('shutdown'))?.at);
+ $('uptime').textContent=reachable&&Number.isFinite(m.uptime)?duration(m.uptime+Math.max(0,age()/1000)):'—';$('upNote').textContent=reachable?'ตั้งแต่ Windows boot':'แสดงเมื่อออนไลน์';
+ $('fresh').textContent=live?(m.agentVersion==='2.6'?'LIVE · เป้าหมาย 3 วินาที':modern()?'LIVE · เป้าหมาย 5 วินาที':'LIVE · Agent รุ่นเดิม'):'ไม่แสดงค่าที่ค้าง';
+ for(const [k,label,unit] of fields){const v=live?m[k]:null;const valid=Number.isFinite(v);$('m-'+k).textContent=valid?`${Math.round(v*10)/10}${unit}`:'—';let note='ข้อมูลจาก Windows';if(k==='ram'&&Number.isFinite(m.ram_total))note=`${(m.ram_total*(v||0)/100).toFixed(1)} / ${m.ram_total} GB`;if(k==='gpu')note='GPU engine ที่ใช้งานสูงสุด';if(k==='diskActive')note='เวลาใช้งานดิสก์ระบบ';if(k==='disk')note='พื้นที่ที่ใช้ ไม่ใช่โหลด';if(unit==='°C')note='LibreHardwareMonitor · เซนเซอร์จริง';$('n-'+k).textContent=!live?'ไม่มีข้อมูลสด':!valid?(unit==='°C'?'ไม่พบเซนเซอร์ / เปิด LibreHardwareMonitor':'ไม่พบตัวนับ Windows'):note;$('b-'+k).style.width=valid&&unit==='%'?Math.max(0,Math.min(100,v))+'%':'0%';$('b-'+k).parentElement.hidden=unit==='°C';}
+ $('telegram').textContent='Telegram: '+(m.telegram?'ตั้งค่าใน Agent แล้ว':'ยังไม่ได้ตั้งค่า');
+ if(previous!==null&&state!==previous&&['online','offline'].includes(state)&&m.heartbeat){toast(state==='online'?'คอมกลับมาออนไลน์':'คอมขาดการเชื่อมต่อ');beep()}previous=state;
+}
+
+try{
+ if(firebaseConfig.apiKey.startsWith('PASTE')||ownerUid==='OWNER_UID')throw Error('กรอก Firebase config และ ownerUid ใน config.js ก่อน');
+ const app=initializeApp(firebaseConfig),auth=getAuth(app),db=getDatabase(app);
+ const deny=e=>{ready=false;toast('Firebase: '+e.message);render()};
+ $('connect').onclick=async()=>{ $('connect').disabled=true;try{await signInWithEmailAndPassword(auth,$('email').value.trim(),$('token').value);$('token').value='';$('error').textContent=''}catch(e){$('error').textContent=e.message}finally{$('connect').disabled=false}};
+ $('token').onkeydown=e=>{if(e.key==='Enter')$('connect').click()};$('logout').onclick=()=>signOut(auth);
+ onAuthStateChanged(auth,async user=>{unsubs.forEach(f=>f());unsubs=[];allowed=false;ready=false;connected=false;m={};events=[];command=null;previous=null;$('login').hidden=false;$('dash').hidden=true;if(!user)return;if(user.uid!==ownerUid){$('error').textContent='บัญชีนี้ไม่มีสิทธิ์เข้าถึง Dashboard';await signOut(auth);return}allowed=true;$('login').hidden=true;$('dash').hidden=false;unsubs.push(onValue(ref(db,'.info/connected'),s=>{connected=s.val()===true;render()}),onValue(ref(db,'.info/serverTimeOffset'),s=>{offset=s.val()||0;render()}),onValue(ref(db,'pc/metrics'),s=>{m=s.val()||{};ready=true;render()},deny),onValue(query(ref(db,'pc/history'),orderByChild('at'),limitToLast(150)),s=>{events=Object.values(s.val()||{}).sort((a,b)=>b.at-a.at);renderEvents();render()},deny),onValue(ref(db,'pc/command'),s=>{command=s.val();render()},deny));renderEvents();render()});
+ $('filter').onchange=renderEvents;$('alerts').onclick=async()=>{try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();await audio.resume();sound=!sound;$('alerts').textContent=sound?'ปิดเสียงแจ้งเตือน':'เปิดเสียงแจ้งเตือน';beep()}catch{toast('อุปกรณ์ไม่รองรับเสียง')}};
+ document.querySelectorAll('[data-action]').forEach(b=>b.onclick=async()=>{const a=b.dataset.action;if(a==='wake'){location.href='shortcuts://run-shortcut?name='+encodeURIComponent('Open');return}if(phase()!=='online'||pending()||sending)return;if(!confirm((a==='shutdown'?'ปิดเครื่อง':'รีสตาร์ต')+'? กรุณาบันทึกงานก่อน'))return;sending=true;render();try{await set(ref(db,'pc/command'),{id:crypto.randomUUID(),action:a,status:'pending',issuedAt:serverTimestamp()});toast('ส่งคำสั่งแล้ว รอ Agent รับ')}catch(e){toast('ส่งไม่ได้: '+e.message)}finally{sending=false;render()}});setInterval(render,1000); document.addEventListener("visibilitychange",()=>{if(!document.hidden)render()});window.addEventListener("pageshow",render);window.addEventListener("online",render);window.addEventListener("offline",render);
+}catch(e){$('error').textContent=e.message;$('connect').disabled=true}
